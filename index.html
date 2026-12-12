@@ -1,0 +1,856 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Battleship Lab</title>
+<meta name="claude:search" content="A single-player ship-hunting game in the style of Battleship with a customizable square or rectangular grid and a custom fleet, including straight ships and drawn shapes. Players fire at tiles to find hidden ships in as few shots as possible and earn a reward score. An optional cheat shows each tile's probability of hiding a ship as a heat map or as percentages, computed by Bayesian sampling.">
+<meta name="color-scheme" content="light">
+<style>
+  :root {
+    --bg: #f5f7fa; --card: #ffffff; --ink: #1b2430; --muted: #5b6878; --line: #dfe5ec;
+    --accent: #1d5fa8; --accent-ink: #ffffff; --sea: #d6e6f2; --sea-edge: #b9cfe0;
+    --miss: #eef1f4; --hit: #263241; --hit-mark: #ff9b3d; --danger: #b42318; --ok: #1f7a43;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--ink); }
+  header { padding: 18px 24px 6px; max-width: 1200px; margin: 0 auto; }
+  header h1 { margin: 0; font-size: 22px; letter-spacing: -0.01em; }
+  header p { margin: 2px 0 0; color: var(--muted); }
+  main { max-width: 1200px; margin: 0 auto; padding: 12px 24px 40px; }
+  [hidden] { display: none !important; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; margin-bottom: 14px; }
+  .card h2 { margin: 0 0 10px; font-size: 16px; }
+  .card h3 { margin: 0 0 6px; font-size: 14px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  .row { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+  label.f { display: flex; flex-direction: column; gap: 3px; font-size: 13px; color: var(--muted); }
+  input[type=number], input[type=text], select { font: inherit; color: var(--ink); padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+  input[type=number] { width: 80px; }
+  button { font: inherit; border-radius: 7px; border: 1px solid var(--line); background: #fff; color: var(--ink); padding: 7px 12px; cursor: pointer; }
+  button:hover { border-color: #b8c3cf; }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  button.primary:hover { filter: brightness(1.08); }
+  button.danger { color: var(--danger); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .hint { color: var(--muted); font-size: 13px; }
+  .error { color: var(--danger); font-weight: 600; margin-top: 8px; }
+  .setup-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .setup-grid > .card { margin: 0; }
+  .span2 { grid-column: 1 / -1; }
+  @media (max-width: 820px) { .setup-grid { grid-template-columns: 1fr; } }
+
+  /* fleet editor */
+  .ship-row { display: grid; grid-template-columns: 14px minmax(120px, 1.2fr) 90px 120px 1.6fr auto; gap: 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+  .ship-row:first-child { border-top: 0; }
+  .swatch { width: 14px; height: 14px; border-radius: 3px; }
+  .shape-ed { display: inline-grid; grid-template-columns: repeat(5, 18px); gap: 2px; }
+  .shape-ed button { width: 18px; height: 18px; padding: 0; border-radius: 3px; background: #eef2f6; border: 1px solid #d5dde6; }
+  .shape-ed button.on { background: var(--sw, #1d5fa8); border-color: transparent; }
+  .shape-box { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  @media (max-width: 820px) { .ship-row { grid-template-columns: 14px 1fr 80px; } .ship-row > :nth-child(n+4) { grid-column: 2 / -1; } }
+
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; border-left: 1px solid var(--line); padding: 6px 11px; }
+  .seg button:first-child { border-left: 0; }
+  .seg button.on { background: var(--accent); color: #fff; }
+  .choice { display: flex; gap: 8px; align-items: flex-start; padding: 6px 0; cursor: pointer; }
+  .choice input { margin-top: 3px; }
+
+  /* game */
+  .game-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
+  @media (max-width: 900px) { .game-layout { grid-template-columns: 1fr; } }
+  .board-card { overflow: auto; }
+  .board-wrap { display: inline-grid; grid-template-columns: auto auto; gap: 4px; user-select: none; }
+  .collabels, .rowlabels { display: grid; gap: 2px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .collabels { grid-auto-flow: column; grid-auto-columns: var(--cs); text-align: center; }
+  .rowlabels { grid-auto-rows: var(--cs); align-items: center; text-align: right; padding-right: 2px; }
+  .board { display: grid; grid-template-columns: repeat(var(--cols), var(--cs)); grid-auto-rows: var(--cs); gap: 2px; background: var(--sea-edge); padding: 2px; border-radius: 6px; }
+  .cell { position: relative; background: var(--sea); border-radius: 3px; cursor: crosshair; display: flex; align-items: center; justify-content: center;
+          font-size: calc(var(--cs) * 0.32); font-weight: 600; font-variant-numeric: tabular-nums; transition: background-color .25s; }
+  .cell:hover { outline: 2px solid var(--accent); outline-offset: -2px; z-index: 1; }
+  .cell.miss { background: var(--miss); cursor: default; }
+  .cell.miss::after { content: ""; width: 22%; height: 22%; border-radius: 50%; background: #9aa8b6; }
+  .cell.hit { background: var(--hit); cursor: default; }
+  .cell.hit::after, .cell.sunk::after { content: "✕"; color: var(--hit-mark); font-size: calc(var(--cs) * 0.55); font-weight: 700; line-height: 1; }
+  .cell.sunk { cursor: default; }
+  .cell.sunk::after { color: #fff; }
+  .cell.reveal { box-shadow: inset 0 0 0 3px var(--rc); }
+  .cell.best { outline: 2px dashed #111; outline-offset: -3px; }
+  .cell .num { pointer-events: none; }
+  .cell.last { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--accent); z-index: 2; }
+  .infoline { margin-top: 10px; min-height: 22px; color: var(--muted); font-size: 14px; }
+  .infoline b { color: var(--ink); }
+  .banner { font-weight: 700; font-size: 16px; min-height: 24px; margin-bottom: 8px; }
+  .banner.hit { color: #b45309; } .banner.miss { color: var(--muted); } .banner.sunk { color: var(--danger); }
+
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .stat { background: #f7f9fb; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .stat .k { font-size: 12px; color: var(--muted); }
+  .stat .v { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .fleet-list { list-style: none; padding: 0; margin: 0; }
+  .fleet-list li { display: flex; justify-content: space-between; gap: 8px; padding: 5px 0; border-top: 1px solid var(--line); align-items: center; }
+  .fleet-list li:first-child { border-top: 0; }
+  .mini { display: inline-grid; gap: 1px; vertical-align: middle; margin-right: 8px; }
+  .mini i { width: 8px; height: 8px; border-radius: 1px; display: block; }
+  .tag { font-size: 12px; padding: 1px 7px; border-radius: 10px; background: #eef2f6; color: var(--muted); white-space: nowrap; }
+  .tag.done { background: #fde8e7; color: var(--danger); }
+  .cheat-btn { width: 100%; padding: 10px; font-weight: 700; }
+  .cheat-btn.on { background: #7f1d1d; border-color: #7f1d1d; color: #fff; }
+  .legend { height: 10px; border-radius: 5px; margin: 8px 0 2px; }
+  .legend-labels { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+  .log { max-height: 180px; overflow: auto; font-size: 13px; color: var(--muted); margin: 0; padding-left: 18px; }
+  .btns { display: flex; flex-wrap: wrap; gap: 8px; }
+  .locked { padding: 10px; background: #f7f9fb; border-radius: 8px; color: var(--muted); font-size: 14px; }
+
+  /* modal */
+  .modal { position: fixed; inset: 0; background: rgba(15, 23, 35, .45); display: flex; align-items: center; justify-content: center; padding: 20px; z-index: 50; }
+  .modal .card { max-width: 460px; width: 100%; margin: 0; }
+  .reward { font-size: 44px; font-weight: 800; color: var(--accent); font-variant-numeric: tabular-nums; }
+  table.res { width: 100%; border-collapse: collapse; font-size: 14px; margin: 10px 0; }
+  table.res td { padding: 4px 0; border-top: 1px solid var(--line); }
+  table.res td:last-child { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Battleship Lab</h1>
+  <p>Hide a custom fleet on a custom grid, then find it in as few shots as you can.</p>
+</header>
+<main>
+  <!-- ===================== SETUP ===================== -->
+  <section id="setup">
+    <div class="setup-grid">
+      <div class="card">
+        <h2>Board</h2>
+        <div class="row">
+          <label class="f">Rows <input type="number" id="rows" min="4" max="26" value="10"></label>
+          <label class="f">Columns <input type="number" id="cols" min="4" max="26" value="10"></label>
+          <label class="choice" style="margin-top:16px"><input type="checkbox" id="square" checked> Square grid</label>
+        </div>
+        <p class="hint" id="boardInfo"></p>
+      </div>
+
+      <div class="card">
+        <h2>Cheats &amp; reward</h2>
+        <label class="choice"><input type="radio" name="cheats" value="on" checked> <span><b>Allow cheats.</b> A cheat button shows the chance that each tile hides a ship, as a heat map or as numbers.</span></label>
+        <label class="choice"><input type="radio" name="cheats" value="off"> <span><b>Disable all cheats</b> for this game. The cheat panel won't appear.</span></label>
+        <div class="row" style="margin-top:8px">
+          <label class="f">Max reward (points) <input type="number" id="maxReward" min="10" max="1000000" value="1000"></label>
+          <label class="f" id="penaltyWrap">Cheat penalty (%) <input type="number" id="penalty" min="0" max="100" value="50"></label>
+        </div>
+        <p class="hint">A perfect game (every shot a hit) earns the full reward. Firing at every tile earns 0. Shots taken while a cheat view is on cut the reward by the penalty, in proportion.</p>
+      </div>
+
+      <div class="card span2">
+        <div class="row" style="justify-content:space-between">
+          <h2 style="margin:0">Fleet</h2>
+          <label class="f" style="flex-direction:row;align-items:center;gap:8px">Preset
+            <select id="preset">
+              <option value="classic">Classic (5 ships)</option>
+              <option value="quick">Quick game (3 ships)</option>
+              <option value="shapes">Mixed shapes</option>
+            </select>
+          </label>
+        </div>
+        <div id="fleetEditor" style="margin-top:8px"></div>
+        <div class="btns" style="margin-top:10px">
+          <button id="addLine">+ Add straight ship</button>
+          <button id="addShape">+ Add custom shape</button>
+        </div>
+        <p class="hint" id="fleetInfo"></p>
+      </div>
+    </div>
+    <div style="margin-top:14px" class="row">
+      <button class="primary" id="startBtn" style="padding:10px 22px">Start game</button>
+      <span class="error" id="setupError"></span>
+    </div>
+  </section>
+
+  <!-- ===================== GAME ===================== -->
+  <section id="game" hidden>
+    <div class="game-layout">
+      <div class="card board-card">
+        <div class="banner" id="banner">Click a tile to fire.</div>
+        <div class="board-wrap" id="boardWrap">
+          <div></div><div class="collabels" id="colLabels"></div>
+          <div class="rowlabels" id="rowLabels"></div><div class="board" id="board"></div>
+        </div>
+        <div class="infoline" id="infoLine">&nbsp;</div>
+      </div>
+
+      <div>
+        <div class="card">
+          <div class="stats">
+            <div class="stat"><div class="k">Shots</div><div class="v" id="stShots">0</div></div>
+            <div class="stat"><div class="k">Accuracy</div><div class="v" id="stAcc">–</div></div>
+            <div class="stat"><div class="k">Hits / ship tiles</div><div class="v" id="stHits">0</div></div>
+            <div class="stat"><div class="k">Best reward still possible</div><div class="v" id="stReward">0</div></div>
+          </div>
+          <p class="hint" id="stAssist" style="margin:8px 0 0"></p>
+        </div>
+
+        <div class="card" id="cheatCard">
+          <h3>Cheat</h3>
+          <button class="cheat-btn" id="cheatBtn">Show probabilities</button>
+          <div style="margin-top:10px" class="row">
+            <span class="hint">Show as</span>
+            <div class="seg" id="cheatMode">
+              <button data-m="heat" class="on">Heat map</button>
+              <button data-m="num">Numbers</button>
+              <button data-m="both">Both</button>
+            </div>
+          </div>
+          <div id="cheatDetails" hidden>
+            <div class="legend" id="legend"></div>
+            <div class="legend-labels"><span>0%</span><span id="legendMax">–</span></div>
+            <p class="hint" id="cheatInfo" style="margin:8px 0 0"></p>
+          </div>
+        </div>
+        <div class="card" id="cheatLocked" hidden>
+          <h3>Cheat</h3>
+          <div class="locked">Cheats were turned off for this game.</div>
+        </div>
+
+        <div class="card">
+          <h3>Fleet</h3>
+          <ul class="fleet-list" id="fleetStatus"></ul>
+        </div>
+
+        <div class="card">
+          <div class="btns">
+            <button id="newSame">New game (same setup)</button>
+            <button id="toSetup">Change setup</button>
+            <button class="danger" id="giveUp">Give up &amp; reveal</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Log</h3>
+          <ol class="log" id="log" reversed></ol>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div class="modal" id="modal" hidden>
+  <div class="card">
+    <h2 id="mTitle">Fleet destroyed!</h2>
+    <div class="hint">Reward</div>
+    <div class="reward" id="mReward">0</div>
+    <table class="res" id="mTable"></table>
+    <p class="hint" id="mNote"></p>
+    <div class="btns"><button class="primary" id="mAgain">Play again</button><button id="mSetup">Change setup</button><button id="mClose">View board</button></div>
+  </div>
+</div>
+
+<script>
+"use strict";
+// =====================================================================
+//  Utilities
+// =====================================================================
+const $ = s => document.querySelector(s);
+const PALETTE = ['#2563eb', '#16a34a', '#9333ea', '#ea580c', '#0891b2', '#db2777', '#65a30d', '#b45309', '#4f46e5', '#0d9488'];
+const fmt = n => n.toLocaleString();
+function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = (Math.random() * (i + 1)) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; }
+function clampInt(v, lo, hi, d) { v = parseInt(v, 10); if (isNaN(v)) v = d; return Math.max(lo, Math.min(hi, v)); }
+const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// Shapes are lists of [row, col]
+function normalize(cells) {
+  const mr = Math.min(...cells.map(c => c[0])), mc = Math.min(...cells.map(c => c[1]));
+  return cells.map(([r, c]) => [r - mr, c - mc]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+}
+function orientations(cells, rotate) {
+  const out = [], seen = new Set();
+  let cur = normalize(cells);
+  for (let k = 0; k < (rotate ? 4 : 1); k++) {
+    const key = JSON.stringify(cur);
+    if (!seen.has(key)) { seen.add(key); out.push(cur); }
+    cur = normalize(cur.map(([r, c]) => [c, -r]));   // rotate 90°
+  }
+  return out;
+}
+function buildPlacements(orients, rows, cols) {
+  const list = [];
+  for (const o of orients) {
+    const h = Math.max(...o.map(c => c[0])) + 1, w = Math.max(...o.map(c => c[1])) + 1;
+    for (let r = 0; r + h <= rows; r++)
+      for (let c = 0; c + w <= cols; c++)
+        list.push(Int16Array.from(o.map(([dr, dc]) => (r + dr) * cols + (c + dc))));
+  }
+  return list;
+}
+function isConnected(cells) {
+  const key = (r, c) => r + ',' + c, set = new Set(cells.map(([r, c]) => key(r, c)));
+  const seen = new Set([key(...cells[0])]), stack = [cells[0]];
+  while (stack.length) {
+    const [r, c] = stack.pop();
+    for (const [dr, dc] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const k = key(r + dr, c + dc);
+      if (set.has(k) && !seen.has(k)) { seen.add(k); stack.push([r + dr, c + dc]); }
+    }
+  }
+  return seen.size === cells.length;
+}
+function miniShape(cells, color) {
+  const h = Math.max(...cells.map(c => c[0])) + 1, w = Math.max(...cells.map(c => c[1])) + 1;
+  const on = new Set(cells.map(([r, c]) => r * w + c));
+  let s = `<span class="mini" style="grid-template-columns:repeat(${w},8px)">`;
+  for (let i = 0; i < h * w; i++) s += `<i style="background:${on.has(i) ? color : 'transparent'}"></i>`;
+  return s + '</span>';
+}
+
+// =====================================================================
+//  Posterior sampler
+//  Target: the uniform distribution over every fleet layout that agrees
+//  with what the player has seen (misses, hits, sunk ships). The hidden
+//  fleet is drawn from that same uniform prior, so the tile frequencies
+//  below are the true conditional probabilities (up to sampling error).
+//  Method: randomized backtracking for a starting layout, then Gibbs
+//  sampling (re-place one ship uniformly among its legal positions),
+//  with periodic restarts to help the chain move between separated modes.
+// =====================================================================
+class Sampler {
+  constructor(rows, cols, types) {
+    this.N = rows * cols; this.types = types;
+    this.pl = types.map(t => t.placements);
+    this.occ = new Int16Array(this.N);
+    this.count = new Float64Array(this.N);
+  }
+  // state: Uint8Array (0 unknown, 1 miss, 2 hit, 3 sunk-ship tile); sh: type index of each ship still afloat
+  setObservations(state, sh) {
+    this.state = state; this.sh = sh;
+    this.hits = []; for (let i = 0; i < this.N; i++) if (state[i] === 2) this.hits.push(i);
+    this.valid = []; this.coverHit = []; this.freePl = [];
+    const used = new Set(sh);
+    for (let t = 0; t < this.types.length; t++) {
+      if (!used.has(t)) { this.valid[t] = []; this.coverHit[t] = new Map(); this.freePl[t] = []; continue; }
+      // A legal spot avoids misses and sunk ships, and is not already fully hit
+      // (a fully hit ship would have been announced as sunk).
+      const valid = this.pl[t].filter(p => {
+        let allHit = true;
+        for (const c of p) { const s = state[c]; if (s === 1 || s === 3) return false; if (s !== 2) allHit = false; }
+        return !allHit;
+      });
+      const cover = new Map(); for (const h of this.hits) cover.set(h, []);
+      const free = [];
+      for (const p of valid) {
+        let anyHit = false;
+        for (const c of p) if (state[c] === 2) { anyHit = true; cover.get(c).push(p); }
+        if (!anyHit) free.push(p);
+      }
+      this.valid[t] = valid; this.coverHit[t] = cover; this.freePl[t] = free;
+    }
+    this.restart(true);
+  }
+  restart(clearCounts) {
+    if (clearCounts) { this.samples = 0; this.count.fill(0); this.sweeps = 0; }
+    this.ok = this.solve();
+    this.since = 0;
+  }
+  solve() {
+    for (let a = 0; a < 60; a++) if (this.trySolve(3000 + a * 3000)) return true;
+    return false;
+  }
+  trySolve(limit) {
+    const self = this, nS = this.sh.length;
+    this.asg = new Array(nS).fill(null); this.occ.fill(-1);
+    const rem = {}; this.sh.forEach((t, i) => (rem[t] = rem[t] || []).push(i));
+    const types = Object.keys(rem).map(Number);
+    let nodes = 0;
+    const fits = p => { for (const c of p) if (self.occ[c] !== -1) return false; return true; };
+    const place = (i, p) => { self.asg[i] = p; for (const c of p) self.occ[c] = i; };
+    const unplace = (i, p) => { self.asg[i] = null; for (const c of p) self.occ[c] = -1; };
+    function cover() {
+      if (++nodes > limit) return false;
+      let best = null;
+      for (const h of self.hits) {               // most-constrained uncovered hit first
+        if (self.occ[h] !== -1) continue;
+        const opts = [];
+        for (const t of types) { if (!rem[t].length) continue; for (const p of self.coverHit[t].get(h)) if (fits(p)) opts.push([t, p]); }
+        if (!opts.length) return false;
+        if (!best || opts.length < best.length) best = opts;
+      }
+      if (!best) return fill();
+      shuffle(best);
+      for (const [t, p] of best) {
+        const i = rem[t].pop(); place(i, p);
+        if (cover()) return true;
+        unplace(i, p); rem[t].push(i);
+        if (nodes > limit) return false;
+      }
+      return false;
+    }
+    function fill() {                            // ships with no known hit go on open water
+      const rest = shuffle(types.flatMap(t => rem[t]));
+      rest.sort((a, b) => self.types[self.sh[b]].size - self.types[self.sh[a]].size);
+      const rec = k => {
+        if (k === rest.length) return true;
+        const i = rest[k], list = self.freePl[self.sh[i]], L = list.length;
+        if (!L) return false;
+        const start = (Math.random() * L) | 0, step = 1 + 2 * ((Math.random() * L) | 0);
+        let tries = 0;
+        for (let j = 0; j < L; j++) {
+          const p = list[(start + j * step) % L];
+          if (!fits(p)) continue;
+          if (++nodes > limit) return false;
+          place(i, p);
+          if (rec(k + 1)) return true;
+          unplace(i, p);
+          if (++tries > 6) return false;
+        }
+        return false;
+      };
+      return rec(0);
+    }
+    return cover();
+  }
+  step(i) {
+    const t = this.sh[i], cur = this.asg[i], occ = this.occ;
+    for (const c of cur) occ[c] = -1;
+    const need = [];
+    for (const h of this.hits) if (occ[h] === -1) need.push(h);
+    const pool = need.length ? this.coverHit[t].get(need[0]) : this.valid[t];
+    let chosen = cur, n = 0;
+    outer: for (const p of pool) {
+      for (const c of p) if (occ[c] !== -1) continue outer;
+      for (let k = 1; k < need.length; k++) if (!p.includes(need[k])) continue outer;
+      n++; if (Math.random() * n < 1) chosen = p;    // reservoir: uniform among legal spots
+    }
+    this.asg[i] = chosen;
+    for (const c of chosen) occ[c] = i;
+  }
+  // Re-place two ships jointly, uniformly among all legal pairs of spots.
+  // Lets the chain escape jams that single-ship moves can't get out of.
+  pairStep(i, j) {
+    const ti = this.sh[i], tj = this.sh[j], occ = this.occ, ci = this.asg[i], cj = this.asg[j];
+    for (const c of ci) occ[c] = -1; for (const c of cj) occ[c] = -1;
+    const need = []; for (const h of this.hits) if (occ[h] === -1) need.push(h);
+    const fit = p => { for (const c of p) if (occ[c] !== -1) return false; return true; };
+    const A = this.valid[ti].filter(fit), B = this.valid[tj].filter(fit);
+    let n = 0, ca = ci, cb = cj;
+    for (const a of A) {
+      for (const c of a) occ[c] = -2;
+      const rest = []; for (const h of need) if (occ[h] !== -2) rest.push(h);
+      outer: for (const b of B) {
+        for (const c of b) if (occ[c] !== -1) continue outer;
+        for (const h of rest) if (!b.includes(h)) continue outer;
+        n++; if (Math.random() * n < 1) { ca = a; cb = b; }
+      }
+      for (const c of a) occ[c] = -1;
+    }
+    this.asg[i] = ca; this.asg[j] = cb;
+    for (const c of ca) occ[c] = i; for (const c of cb) occ[c] = j;
+  }
+  // Run for about `ms` milliseconds.
+  run(ms) {
+    if (!this.ok || !this.sh.length) return;
+    const t0 = performance.now(), n = this.sh.length, BURN = 30, RESTART = 400;
+    do {
+      for (let k = 0; k < 4; k++) {
+        for (let s = 0; s < n; s++) this.step((Math.random() * n) | 0);
+        if (n > 1) { const i = (Math.random() * n) | 0; let j = (Math.random() * (n - 1)) | 0; if (j >= i) j++; this.pairStep(i, j); }
+        this.since++; this.sweeps++;
+        if (this.since > BURN) {
+          for (const p of this.asg) for (const c of p) this.count[c]++;
+          this.samples++;
+        }
+        if (this.since > RESTART) { this.restart(false); if (!this.ok) return; }
+      }
+    } while (performance.now() - t0 < ms);
+  }
+  prob(i) { return this.samples ? this.count[i] / this.samples : 0; }
+}
+
+// =====================================================================
+//  Setup screen
+// =====================================================================
+const PRESETS = {
+  classic: { rows: 10, cols: 10, fleet: [
+    { name: 'Carrier', count: 1, kind: 'line', length: 5 },
+    { name: 'Battleship', count: 1, kind: 'line', length: 4 },
+    { name: 'Cruiser', count: 1, kind: 'line', length: 3 },
+    { name: 'Submarine', count: 1, kind: 'line', length: 3 },
+    { name: 'Destroyer', count: 1, kind: 'line', length: 2 }] },
+  quick: { rows: 7, cols: 7, fleet: [
+    { name: 'Frigate', count: 1, kind: 'line', length: 3 },
+    { name: 'Patrol boat', count: 2, kind: 'line', length: 2 }] },
+  shapes: { rows: 10, cols: 12, fleet: [
+    { name: 'Cruiser', count: 1, kind: 'line', length: 4 },
+    { name: 'Patrol boat', count: 2, kind: 'line', length: 2 },
+    { name: 'L-Base', count: 1, kind: 'shape', cells: ['0,0', '1,0', '2,0', '2,1'], rotate: true },
+    { name: 'T-Station', count: 1, kind: 'shape', cells: ['0,0', '0,1', '0,2', '1,1'], rotate: true },
+    { name: 'Reef', count: 1, kind: 'shape', cells: ['0,0', '0,1', '1,0', '1,1'], rotate: true }] },
+};
+let draft = [];
+let uid = 0;
+
+function loadPreset(name) {
+  const p = PRESETS[name];
+  $('#rows').value = p.rows; $('#cols').value = p.cols;
+  $('#square').checked = p.rows === p.cols;
+  draft = p.fleet.map(f => ({ id: ++uid, length: 3, cells: ['0,0', '0,1', '0,2'], rotate: true, ...f, cells: [...(f.cells || ['0,0', '0,1', '0,2'])] }));
+  syncSquare(); renderFleetEditor(); updateSetupInfo();
+}
+function syncSquare() {
+  const sq = $('#square').checked;
+  $('#cols').disabled = sq;
+  if (sq) $('#cols').value = $('#rows').value;
+}
+function draftCells(d) {
+  return d.kind === 'line' ? Array.from({ length: d.length }, (_, i) => [0, i]) : d.cells.map(s => s.split(',').map(Number));
+}
+function renderFleetEditor() {
+  const el = $('#fleetEditor');
+  el.innerHTML = draft.map((d, k) => {
+    const color = PALETTE[k % PALETTE.length];
+    let shape;
+    if (d.kind === 'line') {
+      shape = `<div class="shape-box"><label class="f">Length <input type="number" min="1" max="10" value="${d.length}" data-f="length"></label>${miniShape(draftCells(d), color)}<span class="hint">horizontal or vertical</span></div>`;
+    } else {
+      const on = new Set(d.cells);
+      let g = `<div class="shape-ed" style="--sw:${color}">`;
+      for (let r = 0; r < 5; r++) for (let c = 0; c < 5; c++) g += `<button type="button" data-cell="${r},${c}" class="${on.has(r + ',' + c) ? 'on' : ''}" aria-label="row ${r + 1} column ${c + 1}"></button>`;
+      g += '</div>';
+      shape = `<div class="shape-box">${g}<label class="choice"><input type="checkbox" data-f="rotate" ${d.rotate ? 'checked' : ''}> Can be rotated</label></div>`;
+    }
+    return `<div class="ship-row" data-id="${d.id}">
+      <span class="swatch" style="background:${color}"></span>
+      <label class="f">Name <input type="text" value="${esc(d.name)}" data-f="name" maxlength="24"></label>
+      <label class="f">How many <input type="number" min="1" max="10" value="${d.count}" data-f="count"></label>
+      <span class="hint">${d.kind === 'line' ? 'Straight ship' : `Custom shape · ${d.cells.length} tile${d.cells.length === 1 ? '' : 's'}`}</span>
+      ${shape}
+      <button type="button" class="danger" data-del="1" title="Remove">Remove</button>
+    </div>`;
+  }).join('') || '<p class="hint">No ships yet. Add one below.</p>';
+}
+function updateSetupInfo() {
+  const rows = clampInt($('#rows').value, 4, 26, 10), cols = $('#square').checked ? rows : clampInt($('#cols').value, 4, 26, 10);
+  const N = rows * cols;
+  $('#boardInfo').textContent = `${rows} × ${cols} = ${N} tiles${rows === cols ? ' (square)' : ' (rectangular)'}.`;
+  const ships = draft.reduce((s, d) => s + d.count, 0);
+  const tiles = draft.reduce((s, d) => s + d.count * draftCells(d).length, 0);
+  $('#fleetInfo').textContent = `${ships} ship${ships === 1 ? '' : 's'} covering ${tiles} tiles (${N ? Math.round(100 * tiles / N) : 0}% of the board).`;
+  $('#penaltyWrap').style.opacity = document.querySelector('input[name=cheats]:checked').value === 'on' ? 1 : .4;
+}
+
+$('#fleetEditor').addEventListener('input', e => {
+  const row = e.target.closest('.ship-row'); if (!row) return;
+  const d = draft.find(x => x.id == row.dataset.id), f = e.target.dataset.f;
+  if (f === 'name') d.name = e.target.value;
+  if (f === 'count') d.count = clampInt(e.target.value, 1, 10, 1);
+  if (f === 'length') { d.length = clampInt(e.target.value, 1, 10, 3); row.querySelector('.mini').outerHTML = miniShape(draftCells(d), PALETTE[draft.indexOf(d) % PALETTE.length]); }
+  if (f === 'rotate') d.rotate = e.target.checked;
+  updateSetupInfo();
+});
+$('#fleetEditor').addEventListener('click', e => {
+  const row = e.target.closest('.ship-row'); if (!row) return;
+  const d = draft.find(x => x.id == row.dataset.id);
+  if (e.target.dataset.del) { draft = draft.filter(x => x !== d); renderFleetEditor(); updateSetupInfo(); return; }
+  const cell = e.target.dataset.cell;
+  if (cell) {
+    const i = d.cells.indexOf(cell);
+    if (i >= 0) d.cells.splice(i, 1); else d.cells.push(cell);
+    renderFleetEditor(); updateSetupInfo();
+  }
+});
+$('#addLine').onclick = () => { draft.push({ id: ++uid, name: `Ship ${draft.length + 1}`, count: 1, kind: 'line', length: 3, cells: [], rotate: true }); renderFleetEditor(); updateSetupInfo(); };
+$('#addShape').onclick = () => { draft.push({ id: ++uid, name: `Object ${draft.length + 1}`, count: 1, kind: 'shape', length: 3, cells: ['0,0', '1,0', '1,1'], rotate: true }); renderFleetEditor(); updateSetupInfo(); };
+$('#preset').onchange = e => loadPreset(e.target.value);
+$('#rows').oninput = () => { syncSquare(); updateSetupInfo(); };
+$('#cols').oninput = updateSetupInfo;
+$('#square').onchange = () => { syncSquare(); updateSetupInfo(); };
+document.querySelectorAll('input[name=cheats]').forEach(r => r.onchange = updateSetupInfo);
+
+function readConfig() {
+  const rows = clampInt($('#rows').value, 4, 26, 10);
+  const cols = $('#square').checked ? rows : clampInt($('#cols').value, 4, 26, 10);
+  if (!draft.length) throw new Error('Add at least one ship.');
+  const types = draft.map((d, k) => {
+    const cells = draftCells(d);
+    const name = d.name.trim() || `Ship ${k + 1}`;
+    if (!cells.length) throw new Error(`"${name}" has no tiles. Click squares in its shape grid.`);
+    if (!isConnected(cells)) throw new Error(`"${name}" must be one connected piece (tiles touching edge to edge).`);
+    const orients = orientations(cells, d.kind === 'line' ? true : d.rotate);
+    const placements = buildPlacements(orients, rows, cols);
+    if (!placements.length) throw new Error(`"${name}" doesn't fit on a ${rows} × ${cols} board.`);
+    return { name, count: d.count, cells: normalize(cells), size: cells.length, color: PALETTE[k % PALETTE.length], placements };
+  });
+  const S = types.reduce((s, t) => s + t.count * t.size, 0);
+  if (S > rows * cols) throw new Error(`The fleet needs ${S} tiles but the board only has ${rows * cols}.`);
+  return {
+    rows, cols, types,
+    cheatsAllowed: document.querySelector('input[name=cheats]:checked').value === 'on',
+    maxReward: clampInt($('#maxReward').value, 10, 1000000, 1000),
+    penalty: clampInt($('#penalty').value, 0, 100, 50) / 100,
+  };
+}
+
+// =====================================================================
+//  Game
+// =====================================================================
+let CFG = null, G = null;
+
+function startGame(cfg) {
+  const { rows, cols, types } = cfg, N = rows * cols;
+  const shipTypes = types.flatMap((t, k) => Array(t.count).fill(k));
+  // Draw the hidden fleet uniformly at random over all legal layouts (same model the cheat uses).
+  const gen = new Sampler(rows, cols, types);
+  gen.setObservations(new Uint8Array(N), shipTypes);
+  if (!gen.ok) throw new Error("Couldn't fit this fleet on the board. Try a bigger grid or fewer ships.");
+  for (let s = 0; s < 60; s++) for (let i = 0; i < shipTypes.length; i++) gen.step((Math.random() * shipTypes.length) | 0);
+  const ships = shipTypes.map((t, i) => ({ type: t, cells: Array.from(gen.asg[i]), hits: 0, sunk: false }));
+  const shipAt = new Int16Array(N).fill(-1);
+  ships.forEach((s, i) => s.cells.forEach(c => shipAt[c] = i));
+
+  G = {
+    ...cfg, N, ships, shipAt, S: ships.reduce((s, x) => s + x.cells.length, 0),
+    state: new Uint8Array(N), shots: 0, hits: 0, assisted: 0, over: false, gaveUp: false, last: -1,
+    cheatOn: false, cheatMode: G ? G.cheatMode : 'heat',
+    sampler: cfg.cheatsAllowed ? new Sampler(rows, cols, types) : null, dirty: true,
+  };
+  $('#setup').hidden = true; $('#game').hidden = false; $('#modal').hidden = true;
+  $('#log').innerHTML = '';
+  $('#cheatCard').hidden = !G.cheatsAllowed; $('#cheatLocked').hidden = G.cheatsAllowed;
+  setBanner('Click a tile to fire.', '');
+  buildBoard(); updateCheatUI(); render();
+  addLog(`New game: ${rows} × ${cols} board, ${ships.length} ships hidden (${G.S} tiles).${G.cheatsAllowed ? '' : ' Cheats off.'}`);
+}
+
+function tileName(i) { return String.fromCharCode(65 + Math.floor(i / G.cols)) + (i % G.cols + 1); }
+
+function buildBoard() {
+  const board = $('#board');
+  board.style.setProperty('--cols', G.cols);
+  board.innerHTML = '';
+  for (let i = 0; i < G.N; i++) {
+    const d = document.createElement('div');
+    d.className = 'cell'; d.dataset.i = i;
+    d.innerHTML = '<span class="num"></span>';
+    board.appendChild(d);
+  }
+  $('#colLabels').innerHTML = Array.from({ length: G.cols }, (_, c) => `<span>${c + 1}</span>`).join('');
+  $('#rowLabels').innerHTML = Array.from({ length: G.rows }, (_, r) => `<span>${String.fromCharCode(65 + r)}</span>`).join('');
+  sizeBoard();
+}
+function sizeBoard() {
+  if (!G) return;
+  const card = $('.board-card'), avail = card.clientWidth - 36 - 24;
+  const byW = Math.floor((avail - G.cols * 2) / G.cols), byH = Math.floor((window.innerHeight - 220) / G.rows);
+  const cs = Math.max(20, Math.min(52, byW, Math.max(26, byH)));
+  $('#boardWrap').style.setProperty('--cs', cs + 'px');
+}
+window.addEventListener('resize', sizeBoard);
+
+$('#board').addEventListener('click', e => {
+  const c = e.target.closest('.cell'); if (c) fire(+c.dataset.i);
+});
+$('#board').addEventListener('mousemove', e => {
+  const c = e.target.closest('.cell'); if (c) hoverInfo(+c.dataset.i);
+});
+$('#board').addEventListener('mouseleave', () => { $('#infoLine').innerHTML = '&nbsp;'; });
+
+function fire(i) {
+  if (!G || G.over || G.state[i] !== 0) return;
+  G.shots++;
+  if (G.cheatOn) G.assisted++;
+  G.last = i;
+  const s = G.shipAt[i];
+  if (s < 0) {
+    G.state[i] = 1;
+    setBanner(`${tileName(i)}: miss.`, 'miss'); addLog(`${tileName(i)} miss`);
+  } else {
+    const ship = G.ships[s], t = G.types[ship.type];
+    ship.hits++; G.hits++; G.state[i] = 2;
+    if (ship.hits === ship.cells.length) {
+      ship.sunk = true; ship.cells.forEach(c => G.state[c] = 3);
+      setBanner(`${tileName(i)}: hit. You sank the ${t.name}!`, 'sunk'); addLog(`${tileName(i)} hit: ${t.name} sunk`);
+    } else {
+      setBanner(`${tileName(i)}: hit!`, 'hit'); addLog(`${tileName(i)} hit`);
+    }
+  }
+  G.dirty = true;
+  if (G.ships.every(x => x.sunk)) finish(false);
+  render();
+}
+
+function rewardFor(shots, assisted) {
+  const { N, S } = G;
+  const eff = N === S ? 1 : Math.max(0, Math.min(1, (N - shots) / (N - S)));
+  const base = G.maxReward * eff;
+  const pen = shots && G.cheatsAllowed ? G.penalty * assisted / shots : 0;
+  return { eff, base: Math.round(base), pen, final: Math.round(base * (1 - pen)) };
+}
+
+function finish(gaveUp) {
+  G.over = true; G.gaveUp = gaveUp; G.cheatOn = false;
+  updateCheatUI();
+  const r = rewardFor(G.shots, G.assisted), final = gaveUp ? 0 : r.final;
+  const randomAvg = G.S * (G.N + 1) / (G.S + 1);
+  const key = `bslab-best:${G.rows}x${G.cols}:` + G.types.map(t => `${t.count}*${JSON.stringify(t.cells)}`).join('|');
+  let best = null, isBest = false;
+  try {
+    best = JSON.parse(localStorage.getItem(key) || 'null');
+    if (!gaveUp && (!best || final > best.reward)) { isBest = true; localStorage.setItem(key, JSON.stringify({ reward: final, shots: G.shots })); }
+  } catch (e) { /* storage unavailable */ }
+  $('#mTitle').textContent = gaveUp ? 'You gave up' : (isBest && best ? 'New best for this setup!' : 'Fleet destroyed!');
+  $('#mReward').textContent = fmt(final);
+  const rows = [
+    ['Shots fired', fmt(G.shots)],
+    ['Fewest possible (one shot per ship tile)', fmt(G.S)],
+    ['Average for random firing', randomAvg.toFixed(1)],
+    ['Efficiency', Math.round(r.eff * 100) + '%'],
+    ['Base reward', fmt(r.base) + ' / ' + fmt(G.maxReward)],
+  ];
+  if (G.cheatsAllowed) rows.push(['Shots taken with cheat on', `${G.assisted} (−${Math.round(r.pen * 100)}%)`]);
+  if (best && !gaveUp) rows.push(['Previous best (this setup)', `${fmt(best.reward)} in ${best.shots} shots`]);
+  $('#mTable').innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('');
+  $('#mNote').textContent = gaveUp ? 'Giving up scores 0. The hidden ships are outlined on the board.'
+    : G.shots < randomAvg ? `You beat random firing by ${(randomAvg - G.shots).toFixed(1)} shots.` : 'Random firing would have done about as well. Try hunting around your hits.';
+  if (gaveUp) addLog('Gave up. Fleet revealed.'); else addLog(`Fleet destroyed in ${G.shots} shots. Reward ${fmt(final)}.`);
+  setTimeout(() => { $('#modal').hidden = false; }, gaveUp ? 50 : 450);
+}
+
+function setBanner(text, cls) { const b = $('#banner'); b.textContent = text; b.className = 'banner ' + cls; }
+function addLog(text) { const li = document.createElement('li'); li.textContent = text; $('#log').prepend(li); }
+
+// ---------------- cheat ----------------
+const HEAT = [[0, [214, 230, 242]], [0.2, [255, 237, 160]], [0.45, [254, 178, 76]], [0.7, [240, 59, 32]], [1, [127, 0, 0]]];
+function heatColor(x) {
+  x = Math.max(0, Math.min(1, x));
+  for (let k = 1; k < HEAT.length; k++) if (x <= HEAT[k][0]) {
+    const [a, ca] = HEAT[k - 1], [b, cb] = HEAT[k], f = (x - a) / (b - a);
+    return ca.map((v, j) => Math.round(v + (cb[j] - v) * f));
+  }
+  return HEAT[HEAT.length - 1][1];
+}
+$('#legend').style.background = `linear-gradient(90deg, ${HEAT.map(([p, c]) => `rgb(${c}) ${p * 100}%`).join(',')})`;
+
+$('#cheatBtn').onclick = () => { if (G.over) return; G.cheatOn = !G.cheatOn; updateCheatUI(); render(); };
+$('#cheatMode').addEventListener('click', e => {
+  const m = e.target.dataset.m; if (!m) return;
+  G.cheatMode = m; updateCheatUI(); render();
+});
+function updateCheatUI() {
+  if (!G) return;
+  const b = $('#cheatBtn');
+  b.textContent = G.cheatOn ? 'Hide probabilities' : 'Show probabilities';
+  b.classList.toggle('on', G.cheatOn);
+  b.disabled = G.over;
+  $('#cheatDetails').hidden = !G.cheatOn;
+  document.querySelectorAll('#cheatMode button').forEach(x => x.classList.toggle('on', x.dataset.m === G.cheatMode));
+}
+
+function pctText(p, small) {
+  if (p <= 0) return '0';
+  if (p >= 0.995) return small ? '99' : '>99%';
+  if (p < 0.005) return small ? '<1' : '<1%';
+  return Math.round(p * 100) + (small ? '' : '%');
+}
+
+// Background loop: keep refining the estimate while the cheat is visible.
+function tick() {
+  if (G && G.sampler && G.cheatOn && !G.over) {
+    const S = G.sampler;
+    if (G.dirty) {
+      G.dirty = false;
+      S.setObservations(G.state.slice(), G.ships.map((s, i) => s.sunk ? -1 : s.type).filter(t => t >= 0));
+    }
+    if (S.ok && S.samples < 60000) { S.run(14); renderCheat(); }
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+let lastHover = -1;
+function hoverInfo(i) {
+  lastHover = i;
+  if (!G) return;
+  const st = G.state[i], name = `<b>${tileName(i)}</b>`;
+  let txt;
+  if (st === 1) txt = `${name}: miss`;
+  else if (st === 2) txt = `${name}: hit (part of a ship still afloat)`;
+  else if (st === 3) txt = `${name}: part of a sunk ship`;
+  else if (G.cheatOn && G.sampler && G.sampler.samples) {
+    const p = G.sampler.prob(i);
+    txt = `${name}: chance of a ship here = <b>${(p * 100).toFixed(1)}%</b> <span class="hint">(${fmt(G.sampler.samples)} sampled fleets)</span>`;
+  } else txt = `${name}: not fired at yet`;
+  $('#infoLine').innerHTML = txt;
+}
+
+function renderCheat() {
+  const cells = $('#board').children, S = G.sampler;
+  const show = G.cheatOn && S && S.ok && S.samples > 0 && !G.over;
+  const heat = show && G.cheatMode !== 'num', num = show && G.cheatMode !== 'heat';
+  let max = 0, bestI = -1;
+  if (show) for (let i = 0; i < G.N; i++) if (G.state[i] === 0) { const p = S.prob(i); if (p > max) { max = p; bestI = i; } }
+  const small = parseInt(getComputedStyle($('#boardWrap')).getPropertyValue('--cs')) < 38;
+  for (let i = 0; i < G.N; i++) {
+    const el = cells[i], numEl = el.firstChild;
+    if (G.state[i] !== 0) { numEl.textContent = ''; continue; }
+    const p = show ? S.prob(i) : 0;
+    if (heat) {
+      const rgb = heatColor(max > 0 ? p / max : 0);
+      el.style.background = `rgb(${rgb})`;
+      numEl.style.color = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) < 140 ? '#fff' : '#1b2430';
+    } else { el.style.background = ''; numEl.style.color = '#1b2430'; }
+    numEl.textContent = num ? pctText(p, small) : '';
+    el.classList.toggle('best', show && i === bestI);
+  }
+  if (show) {
+    $('#legendMax').textContent = (max * 100).toFixed(0) + '% (highest)';
+    $('#cheatInfo').innerHTML = `Most likely tile: <b>${bestI >= 0 ? tileName(bestI) : '–'}</b> (${(max * 100).toFixed(1)}%). Based on ${fmt(S.samples)} random fleets that agree with every shot so far. Hover a tile for its exact value.`;
+    if (lastHover >= 0 && $('#infoLine').textContent.trim()) hoverInfo(lastHover);
+  } else if (G.cheatOn && S && !S.ok) {
+    $('#cheatInfo').textContent = 'No layout matches the shots so far.';
+  }
+}
+
+function render() {
+  const cells = $('#board').children;
+  for (let i = 0; i < G.N; i++) {
+    const el = cells[i], st = G.state[i];
+    el.className = 'cell' + (st === 1 ? ' miss' : st === 2 ? ' hit' : st === 3 ? ' sunk' : '') + (i === G.last ? ' last' : '');
+    el.style.background = st === 3 ? G.types[G.ships[G.shipAt[i]].type].color : '';
+    el.style.removeProperty('--rc');
+    if (st !== 0) el.firstChild.textContent = '';
+    if (G.over && st === 0 && G.shipAt[i] >= 0) {   // reveal leftovers at the end
+      el.classList.add('reveal'); el.style.setProperty('--rc', G.types[G.ships[G.shipAt[i]].type].color);
+    }
+  }
+  renderCheat();
+  // stats
+  $('#stShots').textContent = G.shots;
+  $('#stAcc').textContent = G.shots ? Math.round(100 * G.hits / G.shots) + '%' : '–';
+  $('#stHits').textContent = `${G.hits} / ${G.S}`;
+  const best = rewardFor(G.shots + (G.S - G.hits), G.assisted);
+  $('#stReward').textContent = G.over ? (G.gaveUp ? 0 : fmt(rewardFor(G.shots, G.assisted).final)) : fmt(best.final);
+  $('#stAssist').textContent = G.cheatsAllowed
+    ? `${G.assisted} of ${G.shots} shots taken with the cheat on (penalty up to ${Math.round(G.penalty * 100)}%).`
+    : 'Cheats off for this game: no penalty.';
+  // fleet status
+  $('#fleetStatus').innerHTML = G.types.map(t => {
+    const mine = G.ships.filter(s => G.types[s.type] === t), sunk = mine.filter(s => s.sunk).length;
+    return `<li><span>${miniShape(t.cells, t.color)}${esc(t.name)}${t.count > 1 ? ` ×${t.count}` : ''}</span><span class="tag ${sunk === mine.length ? 'done' : ''}">${sunk === mine.length ? 'all sunk' : sunk ? `${sunk} of ${mine.length} sunk` : 'afloat'}</span></li>`;
+  }).join('');
+  $('#giveUp').disabled = G.over;
+}
+
+// buttons
+$('#startBtn').onclick = () => {
+  $('#setupError').textContent = '';
+  try { CFG = readConfig(); startGame(CFG); } catch (e) { $('#setupError').textContent = e.message; }
+};
+$('#newSame').onclick = () => startGame(CFG);
+$('#toSetup').onclick = () => { $('#game').hidden = true; $('#setup').hidden = false; $('#modal').hidden = true; G.over = true; };
+$('#giveUp').onclick = () => { if (!G.over) { finish(true); render(); } };
+$('#mAgain').onclick = () => startGame(CFG);
+$('#mSetup').onclick = () => $('#toSetup').onclick();
+$('#mClose').onclick = () => { $('#modal').hidden = true; };
+
+loadPreset('classic');
+</script>
+</body>
+</html>
